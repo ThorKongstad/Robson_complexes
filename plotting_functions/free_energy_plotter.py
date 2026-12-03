@@ -1,24 +1,73 @@
 """Generic free-energy diagram plotting (computational hydrogen electrode)."""
+from __future__ import annotations
+
+from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple, TypedDict, Union
+
 import numpy as np
 import matplotlib.pyplot as plt
+from matplotlib.axes import Axes
 from matplotlib.colors import to_rgb
 from matplotlib.lines import Line2D
 from matplotlib.textpath import TextPath
 
+# --- types -------------------------------------------------------------------------
+FloatSeq = Union[Sequence[float], np.ndarray]
+ColorType = Union[str, Tuple[float, float, float], Tuple[float, float, float, float]]
+# One state: a float, or several floats (branches drawn side by side at that step).
+EnergyLike = Union[float, Sequence[float]]
+Potential = Union[float, Literal["limiting"]]
+UncertaintyMode = Optional[Literal["bar", "area", "both", "auto"]]
+LimRule = Literal["min", "min_abs"]
+ErrDigits = Union[int, Literal["auto"]]
+LegendLoc = Union[str, Tuple[float, float]]   # e.g. "upper right" or (x, y) in axes coords
+
+
+class _PathwayRequired(TypedDict):
+    energies: Sequence[EnergyLike]            # G at U = 0 (eV), one entry per state
+
+
+class Pathway(_PathwayRequired, total=False):
+    label: str
+    color: ColorType
+    colors: Sequence[ColorType]               # one per entry of `potentials`
+    n_electrons: Sequence[float]              # cumulative electrons per state
+    lim_pot: float                            # fixed limiting potential (V)
+    errors: Sequence[EnergyLike]              # sd at U = 0 (eV), same shape as energies
+    errors_lim: Sequence[EnergyLike]          # sd at U = U_lim (eV), same shape
+    lim_pot_err: float                        # sd of U_lim (V)
+
+
+class _ExtraLevelRequired(TypedDict):
+    x: float
+    energy: float
+
+
+class ExtraLevel(_ExtraLevelRequired, total=False):
+    label: str
+    color: ColorType
+    width: float
+    error: float
+
+
+class LimPotInfo(TypedDict):
+    U_lim: float
+    U_lim_sd: Optional[float]
+
 TOL = ['#1965B0', '#7BAFDE', '#90C987', '#F1932D', '#DC050C']
 
 
-def _lighten(c, f):
+def _lighten(c: ColorType, f: float) -> Tuple[float, float, float]:
     r = np.array(to_rgb(c))
     return tuple(r + (1 - r) * f)
 
 
-def _levels(entry):
+def _levels(entry: EnergyLike) -> List[float]:
     """Each step is a float or a list of floats (branches drawn side by side)."""
     return [float(e) for e in np.atleast_1d(entry)]
 
 
-def format_with_error(val, err, err_digits="auto"):
+def format_with_error(val: float, err: Optional[float],
+                      err_digits: ErrDigits = "auto") -> Tuple[str, Optional[str]]:
     """Round err to 1 significant figure (2 if its leading digit is 1, the usual
     convention) and val to the same decimal place. err_digits=int forces n sig. figs.
     Returns (val_str, err_str)."""
@@ -33,7 +82,7 @@ def format_with_error(val, err, err_digits="auto"):
     return f"{val:.{dec}f}", f"{err:.{dec}f}"
 
 
-def _lim_from_drops(first, rule):
+def _lim_from_drops(first: np.ndarray, rule: LimRule) -> np.ndarray:
     """first: (..., n_states) energies of the main level of every step."""
     d = first[..., :-1] - first[..., 1:]
     if rule == "min":
@@ -43,14 +92,21 @@ def _lim_from_drops(first, rule):
     raise ValueError('lim_rule must be "min" or "min_abs"')
 
 
-def limiting_potential(energies, rule="min"):
+def limiting_potential(energies: Sequence[EnergyLike], rule: LimRule = "min") -> float:
     """U at which every step is downhill. Branched steps: first level is used."""
     first = np.array([_levels(e)[0] for e in energies])
     return float(_lim_from_drops(first, rule))
 
 
-def propagate_lim_errors(energies, errors, n_electrons=None, rule="min",
-                         lim_pot=None, n_mc=20000, seed=0):
+def propagate_lim_errors(
+    energies: Sequence[EnergyLike],
+    errors: Sequence[EnergyLike],
+    n_electrons: Optional[FloatSeq] = None,
+    rule: LimRule = "min",
+    lim_pot: Optional[float] = None,
+    n_mc: int = 20000,
+    seed: int = 0,
+) -> Tuple[float, List[np.ndarray]]:
     """Monte-Carlo propagation of U=0 energy errors to (i) the limiting potential
     and (ii) every level shifted to U = U_lim, keeping the sample-wise correlation
     between U_lim and the levels (same approach as the Excel STATE_SD / LIM_POT_SD
@@ -85,47 +141,48 @@ def propagate_lim_errors(energies, errors, n_electrons=None, rule="min",
 
 
 def free_energy_diagram(
-    pathways,
-    potentials=(0.0, "limiting"),
-    n_electrons=None,
-    ax=None,
-    xticklabels=None,
-    extra_levels=None,
-    bar_width=0.4,
-    branch_gap=0.1,
-    lw_bar=1.7,
-    lw_outline=2.1,
-    lw_end=3.0,
-    lw_connector=0.2,
-    text_size=5.5,
-    label_potentials=True,
-    legend=True,
-    legend_loc="upper right",
-    legend_size=6,
-    label_size=7,
-    tick_size=6,
-    uncertainty="auto",
-    err_alpha=0.25,
-    err_capsize=1.5,
-    err_lw=0.7,
-    err_separate=True,
-    err_spread=0.08,
-    lim_rule="min",
-    show_lim_pot_err=True,
-    err_digits="auto",
-    n_mc=20000,
-    seed=0,
-    return_info=False,
-    savepath=None,
-    crop=True,
-    pad_inches=0.03,
-):
+    pathways: Sequence[Pathway],
+    potentials: Sequence[Potential] = (0.0, "limiting"),
+    n_electrons: Optional[Sequence[float]] = None,
+    ax: Optional[Axes] = None,
+    xticklabels: Optional[Sequence[str]] = None,
+    extra_levels: Optional[Sequence[ExtraLevel]] = None,
+    bar_width: float = 0.4,
+    branch_gap: float = 0.1,
+    lw_bar: float = 1.7,
+    lw_outline: float = 2.1,
+    lw_end: float = 3.0,
+    lw_connector: float = 0.2,
+    text_size: float = 5.5,
+    label_potentials: bool = True,
+    legend: bool = True,
+    legend_loc: LegendLoc = "upper right",
+    legend_size: float = 6,
+    label_size: float = 7,
+    tick_size: float = 6,
+    uncertainty: UncertaintyMode = "auto",
+    err_alpha: float = 0.25,
+    err_capsize: float = 1.5,
+    err_lw: float = 0.7,
+    err_separate: bool = True,
+    err_connect: bool = True,
+    err_spread: float = 0.08,
+    lim_rule: LimRule = "min",
+    show_lim_pot_err: bool = True,
+    err_digits: ErrDigits = "auto",
+    n_mc: int = 20000,
+    seed: int = 0,
+    return_info: bool = False,
+    savepath: Optional[str] = None,
+    crop: bool = True,
+    pad_inches: float = 0.03,
+) -> Union[Axes, Tuple[Axes, Dict[str, LimPotInfo]]]:
     """
     pathways : list of dicts
         label      : str, legend label
         energies   : list, one entry per state at U = 0 (eV). An entry may be a
                      list of floats -> several levels (branches) at that step.
-        color      : base color (default Tol palette)
+        color      : base color (default: first of `colors`, else Tol palette)
         colors     : optional list, one color per entry of `potentials`
         n_electrons: optional per-pathway override of cumulative electrons
         lim_pot    : optional override of limiting potential (V), treated as fixed
@@ -144,6 +201,8 @@ def free_energy_diagram(
     uncertainty : "bar", "area", "both", None, or "auto" ("bar" if any pathway has
                  errors/errors_lim, else None).
     err_alpha, err_capsize, err_lw : styling of the uncertainty bars / areas.
+    err_connect : in "area"/"both" mode, join the uncertainty boxes of consecutive states
+                 with shaded bands, so each pathway gets one continuous area.
     err_separate : move error bars sideways when their vertical extents overlap at the
                  same step (bars only; areas are translucent and stay centred).
     err_spread : x distance (step units) between neighbouring separated bars; shrinks
@@ -172,31 +231,34 @@ def free_energy_diagram(
     if not modes <= {"bar", "area"}:
         raise ValueError('uncertainty must be "bar", "area", "both", None or "auto"')
 
-    bar_items = []
+    bar_items: List[list] = []   # [xl, xr, g, e, colour, x offset]
 
-    def draw_err(xl, xr, g, e, c):
+    def draw_err(xl: float, xr: float, g: float, e: float, c: ColorType,
+                 area: bool = True) -> None:
         if not e or not modes:
             return
-        if "area" in modes:
+        if "area" in modes and area:
             ax.fill_between([xl, xr], g - e, g + e, color=c, alpha=err_alpha, lw=0, zorder=1)
         if "bar" in modes:
             bar_items.append([xl, xr, g, e, c, 0.0])   # last entry: x offset, set below
 
-    def resolve_and_draw_bars():
+    def resolve_and_draw_bars() -> None:
         """Error bars whose vertical extent overlaps another bar at the same step are
         spread sideways (symmetric about the level centre, ordered by energy)."""
-        groups = {}
+        groups: Dict[Tuple[float, float], List[list]] = {}
         for it in bar_items:
             groups.setdefault((round(it[0], 6), round(it[1], 6)), []).append(it)
         for items in groups.values():
             if not err_separate:
                 continue
             items.sort(key=lambda it: it[2])
-            cluster, hi = [], -np.inf
-            for it in items + [None]:
-                if it is not None and (not cluster or it[2] - it[3] <= hi):
-                    cluster.append(it)
-                    hi = max(hi, it[2] + it[3])
+            cluster: List[list] = []
+            hi = -np.inf
+            seq: List[Optional[list]] = [*items, None]
+            for entry in seq:
+                if entry is not None and (not cluster or entry[2] - entry[3] <= hi):
+                    cluster.append(entry)
+                    hi = max(hi, entry[2] + entry[3])
                     continue
                 n = len(cluster)
                 if n > 1:
@@ -204,12 +266,12 @@ def free_energy_diagram(
                     step = min(err_spread, 0.8 * width / (n - 1))
                     for k, c_it in enumerate(cluster):
                         c_it[5] = (k - (n - 1) / 2) * step
-                cluster, hi = ([it], it[2] + it[3]) if it is not None else ([], -np.inf)
+                cluster, hi = ([entry], entry[2] + entry[3]) if entry is not None else ([], -np.inf)
         for xl, xr, g, e, c, dx in bar_items:
             ax.errorbar((xl + xr) / 2 + dx, g, yerr=e, fmt="none", ecolor=c, elinewidth=err_lw,
                         capsize=err_capsize, capthick=err_lw, zorder=3)
 
-    def step_bars(i, n_branch):
+    def step_bars(i: int, n_branch: int) -> List[Tuple[float, float]]:
         c = float(i)
         if n_branch == 1:
             return [(c - bar_width / 2, c + bar_width / 2)]
@@ -217,15 +279,18 @@ def free_energy_diagram(
         x0 = c - bar_width / 2
         return [(x0 + b * (w + branch_gap), x0 + b * (w + branch_gap) + w) for b in range(n_branch)]
 
-    handles, labels, info = [], [], {}
+    handles: list = []
+    labels: List[str] = []
+    info: Dict[str, LimPotInfo] = {}
     pending_labels, start_obst = [], []
     seen_U = set()   # one label per distinct potential across pathways
     for ip, p in enumerate(pathways):
         steps = [_levels(e) for e in p["energies"]]
         N = len(steps)
         ne = np.asarray(p.get("n_electrons", n_electrons if n_electrons is not None else range(N)), float)
-        base = p.get("color", TOL[ip % len(TOL)])
-        cols = p.get("colors") or [_lighten(base, 0.45 * k) if k else base for k in range(len(potentials))]
+        given = p.get("colors")
+        base = p.get("color") or (given[0] if given else TOL[ip % len(TOL)])
+        cols = given or [_lighten(base, 0.45 * k) if k else base for k in range(len(potentials))]
 
         def as_err(x):
             return [np.broadcast_to(_levels(e), len(s)) for e, s in zip(x, steps)]
@@ -256,6 +321,14 @@ def free_energy_diagram(
             col = cols[k]
             bars = [step_bars(i, len(s)) for i, s in enumerate(shifted)]
 
+            # unbranched path: draw the area as ONE polygon (no seams between boxes and bands)
+            single = err_connect and "area" in modes and all(len(sh) == 1 for sh in shifted)
+            if single:
+                lo = [(x, shifted[i][0] - errs[i][0]) for i in range(N) for x in bars[i][0]]
+                hi = [(x, shifted[i][0] + errs[i][0]) for i in reversed(range(N))
+                      for x in reversed(bars[i][0])]
+                ax.fill(*zip(*(lo + hi)), color=col, alpha=err_alpha, lw=0, zorder=1)
+
             for i in range(N - 1):
                 for (_, xr), gi in zip(bars[i], shifted[i]):
                     for (xl, _), gj in zip(bars[i + 1], shifted[i + 1]):
@@ -273,9 +346,19 @@ def free_energy_diagram(
                     else:
                         ax.plot([xl, xr], [g, g], c="#191919", lw=lw_outline, solid_capstyle="round")
                         ax.plot([xl, xr], [g, g], c=col, lw=lw_bar, solid_capstyle="round")
-                    draw_err(xl, xr, g, float(errs[i][b]), "#191919" if is_end else col)
+                    draw_err(xl, xr, g, float(errs[i][b]), "#191919" if is_end else col,
+                             area=not single)
                     if i == 0:
                         start_obst.append((g, float(errs[i][b])))
+
+            if err_connect and "area" in modes and not single:
+                for i in range(N - 1):
+                    for (_, xr), gi, ei in zip(bars[i], shifted[i], errs[i]):
+                        for (xl, _), gj, ej in zip(bars[i + 1], shifted[i + 1], errs[i + 1]):
+                            if ei or ej:
+                                ax.fill([xr, xr, xl, xl],
+                                        [gi - ei, gi + ei, gj + ej, gj - ej],
+                                        color=col, alpha=err_alpha, lw=0, zorder=1)
 
             if label_potentials and round(Uval, 4) not in seen_U:
                 seen_U.add(round(Uval, 4))
@@ -299,7 +382,7 @@ def free_energy_diagram(
 
     resolve_and_draw_bars()
 
-    def place_labels():
+    def place_labels() -> None:
         """Draw the U labels just above the start levels. Labels are moved up only past
         other start levels and earlier labels (error bars may be overlapped), and the
         y-range is extended if needed so every label stays inside the axes."""
@@ -339,7 +422,7 @@ def free_energy_diagram(
                 break
             ax.set_ylim(ax.get_ylim()[0], need)
 
-        kw = dict(textcoords="offset points", size=text_size, va="bottom", linespacing=1.0)
+        kw: Dict[str, Any] = dict(textcoords="offset points", size=text_size, va="bottom", linespacing=1.0)
         for lab, off in zip(order, offs):
             xy = (lab["x0"], lab["y0"])
             if lab["vd"]:
@@ -360,7 +443,7 @@ def free_energy_diagram(
     place_labels()
 
     if legend:
-        kwl = dict(frameon=False, fontsize=legend_size, handlelength=1.2, handletextpad=0.4,
+        kwl: Dict[str, Any] = dict(frameon=False, fontsize=legend_size, handlelength=1.2, handletextpad=0.4,
                    borderpad=0.1, labelspacing=0.3)
         if isinstance(legend_loc, str):                # e.g. "upper right"
             ax.legend(handles, labels, loc=legend_loc, borderaxespad=0.4, **kwl)
@@ -376,28 +459,67 @@ def free_energy_diagram(
     ax.tick_params(labelsize=tick_size)
     ax.set_box_aspect(1)
     if savepath:
-        ax.figure.tight_layout(pad=0.3)
-        ax.figure.savefig(savepath, **(dict(bbox_inches="tight", pad_inches=pad_inches)
-                                       if crop else {}))
+        fig = ax.figure
+        save_kw: Dict[str, Any] = dict(bbox_inches="tight", pad_inches=pad_inches) if crop else {}
+        fig.tight_layout(pad=0.3)
+        fig.savefig(savepath, **save_kw)
     return (ax, info) if return_info else ax
 
 
 if __name__ == "__main__":
-    import sys
-    mode = sys.argv[1] if len(sys.argv) > 1 else "bar"
+    # ------------------------------------------------------------------------------
+    # Usage example. Run this file to produce fed_example_bar.png / fed_example_area.png
+    # ------------------------------------------------------------------------------
+
+    # Figure setup is up to you (size, fonts, ...); the function draws on the current axes
+    # unless you pass ax=...
     plt.figure(dpi=300, figsize=[2.75, 2.75])
-    ax, info = free_energy_diagram(
-        pathways=[
-            dict(label="Co2N", energies=[4.92, 3.512, 2.536, 0.907, 0.0],
-                 errors=[0, 0.08, 0.10, 0.06, 0],           # U=0 errors -> MC to U_lim
-                 color="red", colors=["red", "tomato"]),
-            dict(label="Co2P", energies=[4.92, 3.408, 2.440, 0.864, 0.0],
-                 errors=[0, 0.07, 0.09, 0.05, 0],
-                 errors_lim=[0, 0.12, 0.12, 0.08, 0],       # given directly, no MC for levels
-                 color="#729c07", colors=["#729c07", "#a4e10a"]),
-        ],
-        xticklabels=["*+O$_2$", "*OOH", "*O", "*OH", "*+H$_2$O"],
-        uncertainty=mode, return_info=True,
-        savepath=f"reaction_plot_test_{mode}.png",
+
+    # One dict per pathway.
+    #   energies : free energy of every state at U = 0 (eV)
+    #   errors   : sd of those energies at U = 0 (eV); the error at the limiting potential
+    #              and the sd of U_lim are propagated automatically (Monte Carlo)
+    #   color    : colour at U = 0;  colors: one colour per entry of `potentials`
+    pathway_a = dict(
+        label="Co2N",
+        energies=[4.92, 3.512, 2.536, 0.907, 0.0],
+        errors=[0, 0.08, 0.10, 0.06, 0],
+        colors=["red", "tomato"],
     )
-    print(info)
+    # If you already know the errors at U = U_lim, give them directly with `errors_lim`
+    # (nothing is propagated for the levels then).
+    pathway_b = dict(
+        label="Co2P",
+        energies=[4.92, 3.408, 2.440, 0.864, 0.0],
+        errors=[0, 0.07, 0.09, 0.05, 0],
+        errors_lim=[0, 0.12, 0.12, 0.08, 0],
+        colors=["#729c07", "#a4e10a"],
+    )
+
+    # Error bars (default when errors are given). The same pathways could also use
+    # uncertainty="area", "both" or None.
+    ax, info = free_energy_diagram(
+        pathways=[pathway_a, pathway_b],
+        potentials=[0.0, "limiting"],       # numbers in V and/or "limiting"
+        xticklabels=["*+O$_2$", "*OOH", "*O", "*OH", "*+H$_2$O"],
+        extra_levels=[dict(x=2, energy=3.53, label="* + H$_2$O$_2$", error=0.05)],
+        uncertainty="bar",
+        return_info=True,                   # also return U_lim and its sd per pathway
+        savepath="fed_example_bar.png",
+    )
+    print(info)                             # {"Co2N": {"U_lim": ..., "U_lim_sd": ...}, ...}
+
+    # Second figure: shaded area instead of bars. A state with several levels
+    # (branches) is given as a list, here two levels at the third state.
+    plt.figure(dpi=300, figsize=[2.75, 2.75])
+    free_energy_diagram(
+        pathways=[
+            dict(label="Co2P switch",
+                 energies=[4.92, 3.299, [1.612, 1.4], 0.864, 0.0],
+                 errors=[0, 0.07, [0.10, 0.15], 0.05, 0],
+                 colors=["#729c07", "#a4e10a"]),
+        ],
+        xticklabels=["*+O$_2$", "*OOH", "*O\n2*OH", "*OH", "*+H$_2$O"],
+        uncertainty="area",
+        savepath="fed_example_area.png",
+    )
